@@ -403,7 +403,8 @@ settings_key AS (
     'autovacuum_vacuum_threshold','autovacuum_vacuum_scale_factor',
     'autovacuum_analyze_threshold','autovacuum_analyze_scale_factor',
     'autovacuum_vacuum_insert_threshold','autovacuum_vacuum_insert_scale_factor',
-    'autovacuum_multixact_freeze_max_age'
+    'autovacuum_multixact_freeze_max_age',
+    'archive_mode','archive_command','archive_timeout','wal_log_hints'
   )
 ),
 
