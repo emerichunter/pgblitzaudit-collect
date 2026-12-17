@@ -399,7 +399,11 @@ settings_key AS (
     'track_counts','track_io_timing','track_functions','pg_stat_statements.max',
     'default_statistics_target','constraint_exclusion','enable_bitmapscan',
     'password_encryption','block_size','wal_block_size',
-    'ssl','ssl_min_protocol_version'
+    'ssl','ssl_min_protocol_version',
+    'autovacuum_vacuum_threshold','autovacuum_vacuum_scale_factor',
+    'autovacuum_analyze_threshold','autovacuum_analyze_scale_factor',
+    'autovacuum_vacuum_insert_threshold','autovacuum_vacuum_insert_scale_factor',
+    'autovacuum_multixact_freeze_max_age'
   )
 ),
 
