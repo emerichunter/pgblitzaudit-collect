@@ -178,6 +178,13 @@ the file inventory and any findings, so the result travels as evidence.
 - **`pg_dump: server version mismatch`**: install the client tools for the server major version, or run the collector inside the database container with `--docker-container`.
 - **Nothing is collected**: verify the role can connect (`psql -h <host> -U <user> -d postgres`) and that `psql` and `pg_dump` are on `PATH`.
 
+## Roadmap
+
+- **TimescaleDB index lifecycle** - the unused-index list is dominated by chunk
+  indexes, and a chunk index must never be dropped on its own. Report, JSON and
+  any future remediation helper have to resolve them through the hypertable
+  index. See [docs/roadmap-timescale-indexes.md](docs/roadmap-timescale-indexes.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
