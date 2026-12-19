@@ -394,7 +394,7 @@ settings_key AS (
     'autovacuum_freeze_max_age','vacuum_freeze_min_age','vacuum_freeze_table_age',
     'fsync','full_page_writes','synchronous_commit','wal_compression',
     'log_min_duration_statement','log_checkpoints','log_lock_waits',
-    'random_page_cost','seq_page_cost','effective_io_concurrency',
+    'random_page_cost','seq_page_cost','effective_io_concurrency','data_directory',
     'jit','enable_partitionwise_join','enable_partitionwise_aggregate',
     'track_counts','track_io_timing','track_functions','pg_stat_statements.max',
     'default_statistics_target','constraint_exclusion','enable_bitmapscan',
