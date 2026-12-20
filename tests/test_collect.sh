@@ -252,14 +252,22 @@ else
 fi
 
 for db in "${DATABASES[@]}"; do
-  for prefix in catalog stat; do
+  for prefix in catalog stat buffer_pool; do
     file="${BUNDLE}/${prefix}_db_${db}.json"
     if [[ ! -f "$file" ]]; then
       fail "${prefix}_db_${db}.json exists"
-    elif python3 -m json.tool "$file" >/dev/null 2>&1; then
+    elif python3 -c "
+import json
+with open('$file', encoding='utf-8-sig') as f:
+    d = json.load(f)
+assert '_present' in d, 'missing _present'
+if d['_present']:
+    for k in ('engine','buffer_bytes','occupied_bytes','hit_ratio_pct','sample_note'):
+        assert k in d, f'missing key {k}'
+" 2>/dev/null; then
       pass "${prefix}_db_${db}.json exists and parses"
     else
-      fail "${prefix}_db_${db}.json parses"
+      fail "${prefix}_db_${db}.json parses or contract check failed"
     fi
   done
 done

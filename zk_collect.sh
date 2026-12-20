@@ -200,6 +200,64 @@ _kb() {
 }
 
 # ---------------------------------------------------------------------------
+# _collect_buffer_pool_pg DB OUT_FILE
+# Collects buffer_pool family (optional; _present:false if extension/grant missing)
+# ---------------------------------------------------------------------------
+_collect_buffer_pool_pg() {
+  local db="$1"
+  local out="$2"
+  local has_bc has_mon reason block_sz shared_blocks buffer_bytes occupied hot hit_pct
+
+  has_bc=$(_psql_cmd "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname='pg_buffercache');" "$db" 2>/dev/null | tr -d '[:space:]')
+  has_mon=$(_psql_cmd "SELECT EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid WHERE r.rolname='pg_monitor' AND m.member=(SELECT oid FROM pg_roles WHERE rolname=current_user));" "$db" 2>/dev/null | tr -d '[:space:]')
+  # also true for superuser
+  if [[ "$has_mon" != "t" ]]; then
+    has_mon=$(_psql_cmd "SELECT rolsuper FROM pg_roles WHERE rolname=current_user;" "$db" 2>/dev/null | tr -d '[:space:]')
+  fi
+
+  if [[ "$has_bc" != "t" || "$has_mon" != "t" ]]; then
+    reason=""
+    [[ "$has_bc" != "t" ]] && reason="extension pg_buffercache manquante"
+    [[ "$has_mon" != "t" ]] && reason="${reason}${reason:+; }grant pg_monitor manquant"
+    printf '{"_present":false,"_reason":"%s"}\n' "$reason" > "$out"
+    return 0
+  fi
+
+  block_sz=$(_psql_cmd "SELECT current_setting('block_size')::bigint;" "$db" 2>/dev/null | tr -d '[:space:]')
+  shared_blocks=$(_psql_cmd "SELECT current_setting('shared_buffers')::text;" "$db" 2>/dev/null | tr -d '[:space:]')
+  buffer_bytes=0
+  if [[ -n "$block_sz" && "$block_sz" =~ ^[0-9]+$ && -n "$shared_blocks" ]]; then
+    # shared_buffers can be a raw integer (blocks) or a string like '128MB'
+    shopt -s extglob
+    if [[ "$shared_blocks" =~ ^[0-9]+$ ]]; then
+      buffer_bytes=$(( block_sz * shared_blocks ))
+    elif [[ "$shared_blocks" == *kB ]]; then
+      buffer_bytes=$(( ${shared_blocks%kB} * 1024 ))
+    elif [[ "$shared_blocks" == *MB ]]; then
+      buffer_bytes=$(( ${shared_blocks%MB} * 1024 * 1024 ))
+    elif [[ "$shared_blocks" == *GB ]]; then
+      buffer_bytes=$(( ${shared_blocks%GB} * 1024 * 1024 * 1024 ))
+    else
+      buffer_bytes=0
+    fi
+    shopt -u extglob
+  fi
+
+  occupied=$(_psql_cmd "SELECT COALESCE(count(*) * current_setting('block_size')::bigint, 0) FROM pg_buffercache WHERE relfilenode IS NOT NULL;" "$db" 2>/dev/null | tr -d '[:space:]')
+  occupied="${occupied:-0}"
+
+  hot=$(_psql_cmd "SELECT COALESCE(count(*) FILTER (WHERE usagecount >= 2), 0) * current_setting('block_size')::bigint FROM pg_buffercache;" "$db" 2>/dev/null | tr -d '[:space:]')
+  hot="${hot:-0}"
+
+  hit_pct=$(_psql_cmd "SELECT round(blks_hit * 100.0 / NULLIF(blks_hit + blks_read, 0), 1) FROM pg_stat_database WHERE datname = current_database();" "$db" 2>/dev/null | tr -d '[:space:]')
+  hit_pct="${hit_pct:-0}"
+
+  printf '{"_present":true,"engine":"pg","buffer_bytes":%s,"occupied_bytes":%s,"hot_bytes":%s,"hit_ratio_pct":%s,"sample_note":"sampled","_reason":null}\n' \
+    "$buffer_bytes" "$occupied" "$hot" "$hit_pct" > "$out"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # Step 0: Detect PostgreSQL major version (before creating output dir)
 # ---------------------------------------------------------------------------
 _CONNECT_DB="${DATABASE:-postgres}"
@@ -283,6 +341,12 @@ for db in "${DB_LIST[@]}"; do
       _warn "stat_db_${db}.json failed"
     fi
   fi
+
+  # --- buffer_pool collection (optional, additive) ---
+  BP_OUT="${OUTPUT_DIR}/buffer_pool_db_${db}.json"
+  _step "  Collecting buffer pool snapshot..."
+  _collect_buffer_pool_pg "$db" "$BP_OUT"
+  _ok "buffer_pool_db_${db}.json  ($(_kb "$BP_OUT") KB)"
 done
 
 # ---------------------------------------------------------------------------

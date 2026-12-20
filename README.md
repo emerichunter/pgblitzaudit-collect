@@ -7,6 +7,7 @@
 - **Catalog metadata**: databases, schemas, tables, columns, indexes, constraints, unindexed foreign keys, sequences, views, materialized views, functions, triggers, policies, rules, extensions, tablespaces, roles, key settings, planner statistics, and bloat estimates.
 - **Statistics**: `pg_stat_statements` aggregates (query text is normalized by PostgreSQL), table and index activity, `pg_stat_bgwriter`, `pg_stat_database`, replication, replication slots, activity summary, lock summary, blocking sessions, bloat estimates, duplicate/unused indexes, missing-index candidates, archiver status, and vacuum progress.
 - **Schema DDL**: `pg_dump --schema-only` per database. On PostgreSQL 18+, a separate `pg_dump --statistics-only` output is also produced.
+- **Buffer pool** (optional, requires `pg_buffercache` extension and `pg_monitor`): `buffer_bytes`, `occupied_bytes`, `hot_bytes` (pages with `usagecount >= 2`), `hit_ratio_pct` (from `pg_stat_database`). Falls back to `_present: false` with a reason when prerequisites are missing.
 - **OS health** (`sys_collect.sh`): CPU, load, memory, huge pages, disk, I/O, mounts, kernel parameters, network interfaces and throughput, sockets, top processes, services, security posture, Docker stats, and kernel/OOM events.
 
 It never collects table row data, query literals, password hashes, or connection strings. Role passwords are represented only by hash type (`SCRAM-SHA-256`, `MD5_WEAK`, `NOPASSWORD`, or `OTHER`); database targets are recorded as `host:port`, without credentials.
@@ -17,6 +18,7 @@ It never collects table row data, query literals, password hashes, or connection
 - `psql` and `pg_dump` on the machine running the collector (or inside the Docker container when using the Docker option). Use a `pg_dump` version matching the server major version.
 - Optional `pg_stat_statements`: unlocks query-level calls, latency, CPU, I/O, WAL, and planning statistics. Without it, the `stat_statements` section is `null` and the rest of the bundle is unaffected.
 - Optional `track_io_timing`: adds I/O wait timing to `pg_stat_statements`. Without it, timing columns are zero or unavailable.
+- Optional `pg_buffercache`: enables the `buffer_pool` family (`buffer_bytes`, `occupied_bytes`, `hot_bytes`). Requires `CREATE EXTENSION pg_buffercache;` per database. Without it, `buffer_pool` is `_present: false`.
 - `track_counts` stays at its PostgreSQL default (`on`) for table and index statistics.
 
 ## Handing this to a client
@@ -86,16 +88,18 @@ Both collectors create a bundle per run:
 zk_audit_PG17_20261024_143000/
   catalog_db_appdb.json
   stat_db_appdb.json
+  buffer_pool_db_appdb.json
   schema_dump_appdb.sql
   statistics_dump_appdb.sql
   catalog_db_postgres.json
   stat_db_postgres.json
+  buffer_pool_db_postgres.json
   schema_dump_postgres.sql
   statistics_dump_postgres.sql
   manifest.json
 ```
 
-File naming is per database: `catalog_db_<database>.json`, `stat_db_<database>.json`, `schema_dump_<database>.sql`, and `statistics_dump_<database>.sql`. On PostgreSQL 17 and earlier, `statistics_dump_<database>.sql` contains a short explanatory note because `--statistics-only` requires PostgreSQL 18.
+File naming is per database: `catalog_db_<database>.json`, `stat_db_<database>.json`, `buffer_pool_db_<database>.json` (optional), `schema_dump_<database>.sql`, and `statistics_dump_<database>.sql`. On PostgreSQL 17 and earlier, `statistics_dump_<database>.sql` contains a short explanatory note because `--statistics-only` requires PostgreSQL 18.
 
 Expect roughly 250-400 KB per database, or about 700 KB-1.2 MB for three databases.
 
