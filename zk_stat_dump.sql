@@ -34,7 +34,11 @@
 --    pg_stat_statements, pg_stat_all_tables, pg_statio_all_tables,
 --    pg_stat_user_indexes, pg_stat_bgwriter, pg_stat_database,
 --    pg_stat_replication, pg_replication_slots, pg_stat_activity (summary),
---    pg_locks (summary), autovacuum queue, bloat estimates
+--    pg_locks (summary), autovacuum queue, bloat estimates,
+--    pg_stat_monitor (optional: CPU attribution + plan/relations, PG19+ primary),
+--    pg_stat_plans (optional: plan hash + per-plan cost, PG16-18).
+--  Optional plan/CPU extensions are collected only when installed; when absent the
+--  family is emitted as {"_present":false,"_reason":"..."}, never an empty field.
 --
 --  Usage (called automatically by zk_collect.sh):
 --    psql -U <user> -d <db> -A -t -q -f zk_stat_dump.sql -o stat_db_<db>.json
@@ -52,7 +56,9 @@
 -- (PostgreSQL resolves table names at parse time; CASE WHEN EXISTS is not enough)
 SELECT
   (current_setting('server_version_num')::int / 10000) AS major_ver,
+  (current_setting('server_version_num')::int >= 190000) AS is_pg19,
   (current_setting('server_version_num')::int >= 170000) AS is_pg17,
+  (current_setting('server_version_num')::int >= 160000) AS is_pg16,
   (current_setting('server_version_num')::int >= 150000) AS is_pg15,
   (current_setting('server_version_num')::int >= 140000) AS is_pg14,
   (current_setting('server_version_num')::int >= 130000) AS is_pg13,
@@ -62,7 +68,13 @@ SELECT
   -- (observed: extnamespace=public, pg_extension row present, to_regclass NULL).
   (to_regclass('pg_stat_statements') IS NOT NULL
    AND EXISTS (SELECT 1 FROM pg_settings
-                WHERE name = 'pg_stat_statements.max')) AS has_pss
+                WHERE name = 'pg_stat_statements.max')) AS has_pss,
+  -- Plan/CPU extensions (LOT-R6). to_regclass resolves a view actually installed
+  -- (either pg_catalog or public via search_path); never required, only collected
+  -- when present (zero-knowledge).
+  (to_regclass('pg_stat_monitor') IS NOT NULL)      AS has_pg_stat_monitor,
+  (to_regclass('pg_stat_plans') IS NOT NULL)        AS has_pg_stat_plans,
+  (to_regprocedure('pg_stat_plans_get_plan(bigint)') IS NOT NULL) AS has_plans_get_plan
 \gset
 
 WITH
@@ -280,6 +292,127 @@ stat_statements AS (
 -- pg_stat_statements extension not installed
 stat_statements AS (
   SELECT NULL::json AS v
+),
+\endif
+
+-- ---------------------------------------------------------------------------
+-- pg_stat_monitor (Percona) — real CPU attribution + plan/relations (LOT-R6).
+-- Superset of pg_stat_statements. Collected ONLY when installed (zero-knowledge).
+-- Columns parallel_workers_* / generic|custom_plan_calls exist only PG19+.
+-- ---------------------------------------------------------------------------
+\if :has_pg_stat_monitor
+\if :is_pg19
+stat_monitor AS (
+  SELECT json_build_object(
+    '_present', true,
+    'rows', COALESCE((
+      SELECT json_agg(json_build_object(
+        'queryid',                 queryid::text,
+        'query',                   query,
+        'calls',                   calls,
+        'total_exec_time',         round(total_exec_time::numeric, 2),
+        'cpu_user_time',           round(cpu_user_time::numeric, 2),
+        'cpu_sys_time',            round(cpu_sys_time::numeric, 2),
+        'cpu_time',                round((cpu_user_time + cpu_sys_time)::numeric, 2),
+        'planid',                  planid::text,
+        'query_plan',              query_plan,
+        'relations',               relations::text,
+        'bucket_start_time',       bucket_start_time,
+        'client_ip',               client_ip::text,
+        'application_name',        application_name,
+        'top_queryid',             top_queryid::text,
+        'parallel_workers_to_launch', parallel_workers_to_launch,
+        'parallel_workers_launched',  parallel_workers_launched,
+        'generic_plan_calls',      generic_plan_calls,
+        'custom_plan_calls',       custom_plan_calls
+      ) ORDER BY (cpu_user_time + cpu_sys_time) DESC)
+      FROM pg_stat_monitor
+    ), '[]'::json)
+  ) AS v
+),
+\else
+-- PG < 19: parallel_workers_* / generic|custom_plan_calls do not exist yet
+stat_monitor AS (
+  SELECT json_build_object(
+    '_present', true,
+    'rows', COALESCE((
+      SELECT json_agg(json_build_object(
+        'queryid',                 queryid::text,
+        'query',                   query,
+        'calls',                   calls,
+        'total_exec_time',         round(total_exec_time::numeric, 2),
+        'cpu_user_time',           round(cpu_user_time::numeric, 2),
+        'cpu_sys_time',            round(cpu_sys_time::numeric, 2),
+        'cpu_time',                round((cpu_user_time + cpu_sys_time)::numeric, 2),
+        'planid',                  planid::text,
+        'query_plan',              query_plan,
+        'relations',               relations::text,
+        'bucket_start_time',       bucket_start_time,
+        'client_ip',               client_ip::text,
+        'application_name',        application_name,
+        'top_queryid',             top_queryid::text
+      ) ORDER BY (cpu_user_time + cpu_sys_time) DESC)
+      FROM pg_stat_monitor
+    ), '[]'::json)
+  ) AS v
+),
+\endif
+\else
+-- pg_stat_monitor not installed
+stat_monitor AS (
+  SELECT json_build_object('_present', false, '_reason', 'pg_stat_monitor non installe (extension Percona)') AS v
+),
+\endif
+
+-- ---------------------------------------------------------------------------
+-- pg_stat_plans (pganalyze) — plan hash + per-plan cost (LOT-R6), PG16-18.
+-- Not collected on PG <= 15 (unreliable below PG16).
+-- ---------------------------------------------------------------------------
+\if :has_pg_stat_plans
+\if :is_pg16
+\if :has_plans_get_plan
+stat_plans AS (
+  SELECT json_build_object(
+    '_present', true,
+    'rows', COALESCE((
+      SELECT json_agg(json_build_object(
+        'queryid',          queryid::text,
+        'planid',           planid::text,
+        'calls',            calls,
+        'total_exec_time',  round(total_exec_time::numeric, 2),
+        'plan',             pg_stat_plans_get_plan(planid)
+      ) ORDER BY queryid, total_exec_time DESC)
+      FROM pg_stat_plans
+    ), '[]'::json)
+  ) AS v
+),
+\else
+-- pg_stat_plans_get_plan() not available: collect plan-level stats without the plan text
+stat_plans AS (
+  SELECT json_build_object(
+    '_present', true,
+    'rows', COALESCE((
+      SELECT json_agg(json_build_object(
+        'queryid',          queryid::text,
+        'planid',           planid::text,
+        'calls',            calls,
+        'total_exec_time',  round(total_exec_time::numeric, 2)
+      ) ORDER BY queryid, total_exec_time DESC)
+      FROM pg_stat_plans
+    ), '[]'::json)
+  ) AS v
+),
+\endif
+\else
+-- pg_stat_plans not reliable before PG16
+stat_plans AS (
+  SELECT json_build_object('_present', false, '_reason', 'pg_stat_plans non fiable avant PG16') AS v
+),
+\endif
+\else
+-- pg_stat_plans not installed
+stat_plans AS (
+  SELECT json_build_object('_present', false, '_reason', 'pg_stat_plans non installe (extension pganalyze)') AS v
 ),
 \endif
 
@@ -768,5 +901,7 @@ SELECT json_build_object(
   'missing_index_candidates', (SELECT v FROM missing_index_candidates),
   'stat_archiver',            (SELECT v FROM stat_archiver),
   'stat_user_functions',      (SELECT v FROM stat_user_functions),
-  'stat_progress_vacuum',     (SELECT v FROM stat_progress_vacuum)
+  'stat_progress_vacuum',     (SELECT v FROM stat_progress_vacuum),
+  'stat_monitor',             (SELECT v FROM stat_monitor),
+  'stat_plans',               (SELECT v FROM stat_plans)
 );
