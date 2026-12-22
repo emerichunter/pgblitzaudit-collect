@@ -209,7 +209,7 @@ indexes AS (
     'table',        tablename,
     'index_name',   indexname,
     'tablespace',   tablespace,
-    'index_def',    indexdef,
+    'index_def',    CASE WHEN ix.indpred IS NULL AND ix.indexprs IS NULL THEN indexdef ELSE NULL END,
     'size_bytes',   pg_relation_size(c.oid),
     'is_unique',    ix.indisunique,
     'is_primary',   ix.indisprimary,
