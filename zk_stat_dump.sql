@@ -106,13 +106,20 @@ meta AS (
 --   PG17+: shared_blk_read_time + local/temp variants, +stats_since
 -- Outer \if :has_pss guard prevents parse-time "relation does not exist" errors
 -- when the extension is not loaded (CASE WHEN EXISTS is a runtime check only).
+-- QUERY TEXTS are normalized: string/number literals replaced with $n to prevent
+-- accidental data leakage (Fuite 2). The normalization regex handles:
+--   - Single-quoted strings ('foo' → $1)
+--   - Numeric literals (42, 3.14 → $n)
+--   - NULL (kept as-is, it's a keyword not a value)
 \if :has_pss
 \if :is_pg17
 -- PG17+: renamed block timing cols, local/temp timing, stats_since
 stat_statements AS (
   SELECT json_agg(json_build_object(
     'queryid',               queryid,
-    'query',                 query,
+    'query',                 regexp_replace(regexp_replace(query,
+      '''[^'']*''', '$1', 'g'),
+      '(?<![.\w])(\d+(\.\d+)?)', '$n', 'g'),
     'calls',                 calls,
     'total_exec_time',       round(total_exec_time::numeric, 2),
     'mean_exec_time',        round(mean_exec_time::numeric, 2),
@@ -156,7 +163,9 @@ stat_statements AS (
 stat_statements AS (
   SELECT json_agg(json_build_object(
     'queryid',               queryid,
-    'query',                 query,
+    'query',                 regexp_replace(regexp_replace(query,
+      '''[^'']*''', '$1', 'g'),
+      '(?<![.\w])(\d+(\.\d+)?)', '$n', 'g'),
     'calls',                 calls,
     'total_exec_time',       round(total_exec_time::numeric, 2),
     'mean_exec_time',        round(mean_exec_time::numeric, 2),
@@ -195,7 +204,9 @@ stat_statements AS (
 stat_statements AS (
   SELECT json_agg(json_build_object(
     'queryid',             queryid,
-    'query',               query,
+    'query',               regexp_replace(regexp_replace(query,
+      '''[^'']*''', '$1', 'g'),
+      '(?<![.\w])(\d+(\.\d+)?)', '$n', 'g'),
     'calls',               calls,
     'total_exec_time',     round(total_exec_time::numeric, 2),
     'mean_exec_time',      round(mean_exec_time::numeric, 2),
@@ -231,7 +242,9 @@ stat_statements AS (
 stat_statements AS (
   SELECT json_agg(json_build_object(
     'queryid',             queryid,
-    'query',               query,
+    'query',               regexp_replace(regexp_replace(query,
+      '''[^'']*''', '$1', 'g'),
+      '(?<![.\w])(\d+(\.\d+)?)', '$n', 'g'),
     'calls',               calls,
     'total_exec_time',     round(total_exec_time::numeric, 2),
     'mean_exec_time',      round(mean_exec_time::numeric, 2),
@@ -264,7 +277,9 @@ stat_statements AS (
 stat_statements AS (
   SELECT json_agg(json_build_object(
     'queryid',             queryid,
-    'query',               query,
+    'query',               regexp_replace(regexp_replace(query,
+      '''[^'']*''', '$1', 'g'),
+      '(?<![.\w])(\d+(\.\d+)?)', '$n', 'g'),
     'calls',               calls,
     'total_exec_time',     round(total_time::numeric, 2),
     'mean_exec_time',      round(mean_time::numeric, 2),
@@ -308,7 +323,9 @@ stat_monitor AS (
     'rows', COALESCE((
       SELECT json_agg(json_build_object(
         'queryid',                 queryid::text,
-        'query',                   query,
+        'query',                   regexp_replace(regexp_replace(query,
+                                     '''[^'']*''', '$2', 'g'),
+                                     '(?<![.\w])(\d+(\.\d+)?)', '$n', 'g'),
         'calls',                   calls,
         'total_exec_time',         round(total_exec_time::numeric, 2),
         'cpu_user_time',           round(cpu_user_time::numeric, 2),
@@ -338,7 +355,9 @@ stat_monitor AS (
     'rows', COALESCE((
       SELECT json_agg(json_build_object(
         'queryid',                 queryid::text,
-        'query',                   query,
+        'query',                   regexp_replace(regexp_replace(query,
+                                     '''[^'']*''', '$2', 'g'),
+                                     '(?<![.\w])(\d+(\.\d+)?)', '$n', 'g'),
         'calls',                   calls,
         'total_exec_time',         round(total_exec_time::numeric, 2),
         'cpu_user_time',           round(cpu_user_time::numeric, 2),
@@ -380,7 +399,9 @@ stat_plans AS (
         'planid',           planid::text,
         'calls',            calls,
         'total_exec_time',  round(total_exec_time::numeric, 2),
-        'plan',             pg_stat_plans_get_plan(planid)
+        'plan',             regexp_replace(regexp_replace(pg_stat_plans_get_plan(planid)::text,
+                               '''[^'']*''', '$1', 'g'),
+                               '(?<![.\w])(\d+(\.\d+)?)', '$n', 'g')
       ) ORDER BY queryid, total_exec_time DESC)
       FROM pg_stat_plans
     ), '[]'::json)
@@ -844,7 +865,7 @@ stat_progress_vacuum AS (
 blocking_sessions AS (
   SELECT json_agg(json_build_object(
     'pid',             pid,
-    'usename',         usename,
+    'has_usename',     usename IS NOT NULL,
     'backend_type',    backend_type,
     'blockers',        pg_blocking_pids(pid)::text,
     'wait_event_type', wait_event_type,
@@ -852,7 +873,9 @@ blocking_sessions AS (
     'state',           state,
     'wait_secs',       extract(epoch FROM (now() - query_start))::int,
     'xact_age_secs',   extract(epoch FROM (now() - xact_start))::int,
-    'query_snippet',   substring(query, 1, 200)
+    'query_snippet',   substring(regexp_replace(regexp_replace(query,
+                          '''[^'']*''', '$1', 'g'),
+                          '(?<![.\w])(\d+(\.\d+)?)', '$n', 'g'), 1, 200)
   ) ORDER BY pid) AS v
   FROM pg_stat_activity
   WHERE pg_blocking_pids(pid) <> '{}'

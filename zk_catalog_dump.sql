@@ -71,7 +71,7 @@ meta AS (
 databases AS (
   SELECT json_agg(json_build_object(
     'name',              datname,
-    'owner',             pg_get_userbyid(datdba),
+    'owner_id',          datdba,
     'encoding',          pg_encoding_to_char(encoding),
     'collate',           datcollate,
     'ctype',             datctype,
@@ -90,8 +90,8 @@ databases AS (
 -- ---------------------------------------------------------------------------
 schemas AS (
   SELECT json_agg(json_build_object(
-    'name',  nspname,
-    'owner', pg_get_userbyid(nspowner)
+    'name',     nspname,
+    'owner_id', nspowner
   ) ORDER BY nspname) AS v
   FROM pg_namespace
   WHERE nspname NOT LIKE 'pg_toast%'
@@ -114,7 +114,7 @@ extensions AS (
 tablespaces AS (
   SELECT json_agg(json_build_object(
     'name',       spcname,
-    'owner',      pg_get_userbyid(spcowner),
+    'owner_id',   spcowner,
     -- pg_tablespace_size()/location() raise "permission denied for tablespace"
     -- (PG10.3 and older) unless the role holds CREATE: guard instead of failing.
     'location',   CASE WHEN has_tablespace_privilege(oid, 'CREATE')
@@ -131,7 +131,7 @@ tables AS (
   SELECT json_agg(json_build_object(
     'schema',          t.schemaname,
     'table',           t.tablename,
-    'owner',           t.tableowner,
+    'has_owner',       t.tableowner IS NOT NULL,
     'tablespace',      t.tablespace,
     'total_bytes',     pg_total_relation_size(c.oid),
     'table_bytes',     pg_relation_size(c.oid),
@@ -343,32 +343,23 @@ functions_summary AS (
 ),
 
 -- ---------------------------------------------------------------------------
--- roles: include password hash TYPE (not value) for security audit
+-- roles: aggregated verdicts only — no rolname / usename
 roles AS (
-  SELECT json_agg(json_build_object(
-    'name',         rolname,
-    'superuser',    rolsuper,
-    'inherit',      rolinherit,
-    'createrole',   rolcreaterole,
-    'createdb',     rolcreatedb,
-    'login',        rolcanlogin,
-    'replication',  rolreplication,
-    'bypassrls',    rolbypassrls,
-    'connlimit',    rolconnlimit,
-    'valid_until',  rolvaliduntil,
-    'has_password', rolpassword IS NOT NULL,
-    'pwd_type',     CASE
-                      WHEN rolpassword IS NULL       THEN 'NOPASSWORD'
-                      WHEN rolpassword LIKE 'SCRAM%' THEN 'SCRAM-SHA-256'
-                      WHEN rolpassword LIKE 'md5%'   THEN 'MD5_WEAK'
-                      ELSE 'OTHER'
-                    END,
-    'risk_level',   CASE
-                      WHEN rolsuper OR rolcreaterole OR rolreplication THEN 'HIGH'
-                      WHEN rolpassword IS NULL AND rolcanlogin THEN 'CRITICAL'
-                      ELSE 'OK'
-                    END
-  ) ORDER BY rolname) AS v
+  SELECT json_build_object(
+    'total_roles',                    count(*),
+    'superuser_count',                count(*) FILTER (WHERE rolsuper),
+    'createrole_count',               count(*) FILTER (WHERE rolcreaterole),
+    'replication_count',              count(*) FILTER (WHERE rolreplication),
+    'login_count',                    count(*) FILTER (WHERE rolcanlogin),
+    'no_password_login_count',        count(*) FILTER (WHERE rolpassword IS NULL AND rolcanlogin),
+    'md5_password_count',             count(*) FILTER (WHERE rolpassword LIKE 'md5%'),
+    'scram_password_count',           count(*) FILTER (WHERE rolpassword LIKE 'SCRAM%'),
+    'no_password_count',              count(*) FILTER (WHERE rolpassword IS NULL),
+    'connlimit_configured_count',     count(*) FILTER (WHERE rolconnlimit > 0),
+    'bypassrls_count',                count(*) FILTER (WHERE rolbypassrls),
+    'high_risk_count',                count(*) FILTER (WHERE rolsuper OR rolcreaterole OR rolreplication),
+    'critical_count',                 count(*) FILTER (WHERE rolpassword IS NULL AND rolcanlogin)
+  ) AS v
   FROM pg_roles
   WHERE rolname NOT LIKE 'pg_%'
 ),
@@ -411,6 +402,7 @@ settings_key AS (
 -- ---------------------------------------------------------------------------
 -- pg_stats: planner column statistics — used by bloat formula in ultimate_report
 -- (null_frac, avg_width per column; NOT actual data values)
+-- most_common_vals and histogram_bounds EXCLUDED (can contain names/emails)
 planner_stats AS (
   SELECT json_agg(json_build_object(
     'schema',        schemaname,
@@ -505,9 +497,9 @@ functions AS (
                           WHEN 'u' THEN 'unsafe' END,
     'cost',             p.procost,
     'rows',             p.prorows,
-    'definition',       CASE WHEN l.lanname NOT IN ('internal', 'c')
-                               THEN pg_get_functiondef(p.oid)
-                             ELSE NULL END
+    'has_body',         CASE WHEN l.lanname NOT IN ('internal', 'c') THEN true ELSE false END,
+    'body_length_bytes', CASE WHEN l.lanname NOT IN ('internal', 'c')
+                               THEN length(prosrc::text) ELSE NULL END
   ) ORDER BY n.nspname, p.proname, pg_get_function_arguments(p.oid)) AS v
   FROM pg_proc p
   JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -536,7 +528,7 @@ triggers AS (
     'orientation',      CASE WHEN (t.tgtype & 1) <> 0 THEN 'ROW' ELSE 'STATEMENT' END,
     'function_schema',  fn.nspname,
     'function_name',    p.proname,
-    'condition',        pg_get_expr(t.tgqual, t.tgrelid)
+    'has_condition',    t.tgqual IS NOT NULL
   ) ORDER BY n.nspname, c.relname, t.tgname) AS v
   FROM pg_trigger t
   JOIN pg_class c       ON c.oid = t.tgrelid
@@ -553,10 +545,10 @@ mat_views AS (
   SELECT json_agg(json_build_object(
     'schema',       schemaname,
     'name',         matviewname,
-    'owner',        matviewowner,
+    'has_owner',    matviewowner IS NOT NULL,
     'tablespace',   tablespace,
     'is_populated', ispopulated,
-    'definition',   definition
+    'has_definition', definition IS NOT NULL
   ) ORDER BY schemaname, matviewname) AS v
   FROM pg_matviews
   WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
@@ -570,11 +562,12 @@ policies AS (
     'table',        c.relname,
     'name',         p.polname,
     'permissive',   p.polpermissive,
-    'roles',        CASE
-                      WHEN p.polroles = '{0}'::oid[] THEN ARRAY['PUBLIC']
-                      ELSE ARRAY(SELECT rolname FROM pg_roles r
-                                 WHERE r.oid = ANY(p.polroles))
+    'role_count',   CASE
+                      WHEN p.polroles = '{0}'::oid[] THEN -1
+                      ELSE (SELECT count(*) FROM pg_roles r
+                            WHERE r.oid = ANY(p.polroles))
                     END,
+    'roles_are_public', p.polroles = '{0}'::oid[],
     'cmd',          CASE p.polcmd
                       WHEN 'r' THEN 'SELECT'
                       WHEN 'a' THEN 'INSERT'
@@ -582,9 +575,9 @@ policies AS (
                       WHEN 'd' THEN 'DELETE'
                       WHEN '*' THEN 'ALL'
                     END,
-    'qual',         pg_get_expr(p.polqual, p.polrelid),
-    'with_check',   pg_get_expr(p.polwithcheck, p.polrelid),
-    'rls_enabled',  c.relrowsecurity,
+    'has_qual',      p.polqual IS NOT NULL,
+    'has_with_check', p.polwithcheck IS NOT NULL,
+    'rls_enabled',   c.relrowsecurity,
     'rls_forced',   c.relforcerowsecurity
   ) ORDER BY n.nspname, c.relname, p.polname) AS v
   FROM pg_policy p
@@ -609,7 +602,7 @@ rules AS (
                     WHEN '4' THEN 'DELETE'
                     ELSE r.ev_type::text END,
     'do_instead', r.is_instead,
-    'definition', pg_get_ruledef(r.oid)
+    'has_definition', true
   ) ORDER BY n.nspname, c.relname, r.rulename) AS v
   FROM pg_rewrite r
   JOIN pg_class c     ON c.oid = r.ev_class
